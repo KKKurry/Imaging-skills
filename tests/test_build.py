@@ -1,4 +1,5 @@
 import io
+import os
 import shutil
 import subprocess
 import sys
@@ -116,53 +117,77 @@ class TestBuildAndValidation(unittest.TestCase):
         if shutil.which("git") is None:
             self.skipTest("git is not installed")
 
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            subprocess.run(["git", "-C", str(root), "init"], check=True, capture_output=True)
-            (root / "a.txt").write_text("hello\n", encoding="utf-8")
-            subprocess.run(["git", "-C", str(root), "add", "a.txt"], check=True, capture_output=True)
-            subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(root),
-                    "-c",
-                    "user.name=Tester",
-                    "-c",
-                    "user.email=private@example.com",
-                    "commit",
-                    "-m",
-                    "test personal email",
-                ],
-                check=True,
-                capture_output=True,
-            )
-            errs = bsp.check_git_commit_emails(root)
-            self.assertTrue(any("private@example.com" in e for e in errs))
+        def make_commit_and_audit(author_email: str, committer_email: str, committer_name: str = "Tester"):
+            with tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                subprocess.run(["git", "-C", str(root), "init"], check=True, capture_output=True)
+                (root / "a.txt").write_text("hello\n", encoding="utf-8")
+                subprocess.run(["git", "-C", str(root), "add", "a.txt"], check=True, capture_output=True)
+                env = dict(os.environ)
+                env.update(
+                    {
+                        "GIT_AUTHOR_NAME": "Tester",
+                        "GIT_AUTHOR_EMAIL": author_email,
+                        "GIT_COMMITTER_NAME": committer_name,
+                        "GIT_COMMITTER_EMAIL": committer_email,
+                    }
+                )
+                subprocess.run(
+                    ["git", "-C", str(root), "commit", "-m", "test commit email"],
+                    check=True,
+                    capture_output=True,
+                    env=env,
+                )
+                return bsp.check_git_commit_emails(root)
 
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            subprocess.run(["git", "-C", str(root), "init"], check=True, capture_output=True)
-            (root / "a.txt").write_text("hello\n", encoding="utf-8")
-            subprocess.run(["git", "-C", str(root), "add", "a.txt"], check=True, capture_output=True)
-            subprocess.run(
-                [
-                    "git",
-                    "-C",
-                    str(root),
-                    "-c",
-                    "user.name=Tester",
-                    "-c",
-                    "user.email=123456+tester@users.noreply.github.com",
-                    "commit",
-                    "-m",
-                    "test noreply email",
-                ],
-                check=True,
-                capture_output=True,
-            )
-            errs = bsp.check_git_commit_emails(root)
-            self.assertEqual(errs, [])
+        # 1. Personal email for both author and committer -> rejected
+        errs = make_commit_and_audit("private@example.com", "private@example.com")
+        self.assertEqual(len(errs), 2)
+        self.assertTrue(any("author email" in e and "private@example.com" in e for e in errs))
+        self.assertTrue(any("committer email" in e and "private@example.com" in e for e in errs))
+
+        # 2. User noreply email for both author and committer -> accepted
+        errs = make_commit_and_audit(
+            "123456+tester@users.noreply.github.com",
+            "123456+tester@users.noreply.github.com",
+        )
+        self.assertEqual(errs, [])
+
+        # 3. GitHub Web UI commit: user noreply author + official noreply@github.com committer -> accepted
+        errs = make_commit_and_audit(
+            "123456+tester@users.noreply.github.com",
+            "noreply@github.com",
+            committer_name="GitHub",
+        )
+        self.assertEqual(errs, [])
+
+        # 4. noreply@github.com used as author -> rejected (only allowed for committer)
+        errs = make_commit_and_audit(
+            "noreply@github.com",
+            "123456+tester@users.noreply.github.com",
+        )
+        self.assertEqual(len(errs), 1)
+        self.assertIn("author email", errs[0])
+        self.assertIn("noreply@github.com", errs[0])
+
+        # 5. Personal author + official noreply@github.com committer -> only author rejected
+        errs = make_commit_and_audit(
+            "private@example.com",
+            "noreply@github.com",
+            committer_name="GitHub",
+        )
+        self.assertEqual(len(errs), 1)
+        self.assertIn("author email", errs[0])
+        self.assertIn("private@example.com", errs[0])
+
+        # 6. Arbitrary other @github.com committer -> rejected (exact match only)
+        errs = make_commit_and_audit(
+            "123456+tester@users.noreply.github.com",
+            "someone@github.com",
+        )
+        self.assertEqual(len(errs), 1)
+        self.assertIn("committer email", errs[0])
+        self.assertIn("someone@github.com", errs[0])
 
 
 if __name__ == "__main__":

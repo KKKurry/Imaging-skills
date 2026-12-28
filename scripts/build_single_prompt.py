@@ -306,8 +306,16 @@ def scan_private_paths(repo_root: Path) -> List[str]:
     return errors
 
 
+GITHUB_WEB_FLOW_COMMITTER_EMAIL = "noreply@github.com"
+
+
 def check_git_commit_emails(repo_root: Path, allowed_emails: Sequence[str] = ()) -> List[str]:
-    """Ensure git commit history does not expose non-noreply personal email addresses."""
+    """Ensure git commit history does not expose non-noreply personal email addresses.
+
+    - Authors must use `@users.noreply.github.com` (unless explicitly allowlisted).
+    - Committers may use `@users.noreply.github.com` or GitHub's official web-flow
+      committer address `noreply@github.com` (exact match).
+    """
     if not (repo_root / ".git").exists():
         return []
     proc = subprocess.run(
@@ -333,11 +341,14 @@ def check_git_commit_emails(repo_root: Path, allowed_emails: Sequence[str] = ())
             low = email.strip().lower()
             if low in allowed:
                 continue
-            if not low.endswith("@users.noreply.github.com"):
-                errors.append(
-                    f"Non-noreply {role} email in commit {commit_sha[:7]}: {email} "
-                    "(use GitHub noreply email before publishing)"
-                )
+            if low.endswith("@users.noreply.github.com"):
+                continue
+            if role == "committer" and low == GITHUB_WEB_FLOW_COMMITTER_EMAIL:
+                continue
+            errors.append(
+                f"Non-noreply {role} email in commit {commit_sha[:7]}: {email} "
+                "(use GitHub noreply email before publishing)"
+            )
     return errors
 
 
