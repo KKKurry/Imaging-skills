@@ -1,0 +1,47 @@
+name: Validate Skill, Prompts & Sync Scripts
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyYAML
+        run: python3 -m pip install --no-cache-dir pyyaml
+
+      - name: Validate frontmatter (PyYAML), links, privacy, sync, and git emails
+        run: python3 scripts/build_single_prompt.py --check --require-pyyaml --check-git-emails
+
+      - name: Run unit and sync rollback tests (Linux / Bash)
+        run: python3 -m unittest discover -s tests -v
+
+  validate-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install PyYAML
+        run: python -m pip install --no-cache-dir pyyaml
+
+      - name: Run unit and sync rollback tests (Windows / PowerShell)
+        run: python -m unittest discover -s tests -v
