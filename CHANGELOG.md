@@ -2,6 +2,16 @@
 
 All notable changes to this Skill repository will be documented in this file.
 
+## [2.1.2] - 2026-12-28
+
+### Added
+- **Publication-Grade Figure Audit & Medical Imaging Figure Standards (`05-figures-and-compliance.md`)**: Integrated figure-contract & anti-redundancy checks (3-second core claim, orthogonal multi-panel progression, hero-panel hierarchy), print-first physical sizing & vector-master export rules, anti-pattern audit (banning default palettes and `jet`/`rainbow` on Grad-CAM/heatmaps/deformation fields, enforcing sans-serif ≥5pt floor and small-n scatter overlays), medical imaging plate/overlay comparability checks (matched window/level, slice, grayscale baseline), and quantitative figure statistical traceability.
+- **Negative Trigger Boundaries & Data Integrity Guard (`SKILL.md`)**: Added explicit `DO NOT trigger` boundaries in YAML frontmatter to avoid colliding with standalone figure-making skills or non-medical debugging, and added an explicit no-silent-downsampling/no-silent-filtering rule for local data inspection.
+
+### Fixed
+- **Windows CI Robustness (`sync_local_skills.ps1`)**: Replaced external `Get-FileHash` function with core .NET `SHA256`, replaced fragile `Substring` relative-path slicing with recursive `DirectoryInfo` traversal (fixing 8.3 short-path mismatches on `windows-latest`), and added `Assert-NotReparsePoint` guard against nested symlinks/cyclic junctions with full regression tests.
+- **GitHub Web-Flow Committer Compatibility (`build_single_prompt.py`)**: Allowed exact `noreply@github.com` for committers only while still enforcing `@users.noreply.github.com` for authors.
+
 ## [2.1.1] - 2026-12-28
 
 ### Fixed

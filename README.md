@@ -1,4 +1,4 @@
-# Medical Imaging AI Research, Peer Review & SCI Editing Skill (V2.1.1)
+# Medical Imaging AI Research, Peer Review & SCI Editing Skill (V2.1.2)
 
 一套面向**医学影像算法研究、顶刊模拟审稿与 SCI 手稿精修**的跨平台复用 Skill 仓库。仓库以 `skills/medical-imaging-fellow-editor-reviewer/` 作为**单一事实源（`1 + 5` 模块化 Skill）**，并通过构建脚本同步生成完整版与精简版单文件提示词，方便在 Antigravity、Claude Code、Codex、Cursor、ChatGPT、Claude Web、Gemini Gems 等多款 AI 工具中复用同一套核心规范。
 
@@ -14,7 +14,8 @@
 - **共享证据与安全铁律**：
   - 五态证据缺口区分（未提供 / 应报告未报告 / 明确未做 / 证据冲突 / 不适用），禁止把缺件当研究缺陷；
   - `L1–L5` 主张强度上限校准与临床安全底线；
-  - 医学图像多模态视觉能力边界（禁止对纯文本或低清缩略图做像素级判断，微细征象一律交放射科医师目视终核）；
+  - 医学图像多模态视觉能力边界（禁止对纯文本或低清缩略图做像素级判断，微细征象一律交放射科医师目视终核）与出版级科研图件审计（图表契约、反冗余、印刷实尺寸矢量优先、禁用 `jet`/默认色板、影像图板与叠加层专检）；
+  - 数据完整性零静默删减（禁止抽样/截断/隐蔽丢行）与负向触发边界（与 `academic-figure-skill` / `figures4papers` 等纯绘图 Skill 职责正交、协同配合）；
   - 修订收敛停机规则（防止多轮改稿演变为同义词空转）；
   - 对齐国际规范：`CLAIM 2024`、`CLEAR`、`IBSI`、`TRIPOD+AI`、`PROBAST+AI`、`STARD-AI`、`CONSORT-AI`、`PRISMA 2020`、`Fleischner`、`Lung-RADS`、`iRECIST`、`ICMJE`。
 

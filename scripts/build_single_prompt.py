@@ -250,7 +250,7 @@ def rewrite_module_links_for_single_file(text: str) -> str:
 def _first_clause(text: str, *, max_sentences: int = 1) -> str:
     """Return concise leading sentence(s) cleanly without empty colons or broken enumerations."""
     cleaned = re.sub(r"\[([^\]]+)\]\(https?://[^)]+\)", r"\1", text).strip()
-    cleaned = re.sub(r"（参见[^）]*）", "", cleaned)
+    cleaned = re.sub(r"（(?:参见|例如|如)[^）]*）", "", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
 
     if max_sentences == 2:
@@ -280,7 +280,7 @@ def extract_compact_module_summary(title: str, mod_clean: str) -> str:
         if bullet:
             item = bullet.group(1).strip()
             # Keep high-signal labeled bullets (`**Label**：body`) with non-empty bodies.
-            if item.startswith("**") and not item.endswith(("：", ":")):
+            if item.startswith("**") and ("：" in item or ":" in item) and not item.endswith(("：", ":")):
                 lines_out.append(f"- {_first_clause(item)}")
         elif line.startswith("> **配准形变公式"):
             lines_out.append(f"- {_first_clause(line[2:].strip(), max_sentences=2)}")

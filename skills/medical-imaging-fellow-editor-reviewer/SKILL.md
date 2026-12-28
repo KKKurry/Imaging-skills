@@ -11,6 +11,9 @@ description: >-
   (L1-L5, competing hypotheses), or perform sentence-by-sentence editing,
   figure/table consistency audits, and journal-guideline compliance checks
   (医学影像算法设计、顶刊模拟审稿、逐句精修、肺癌影像与综述审稿、数据泄漏与统计核查).
+  DO NOT trigger for standalone figure-drawing/matplotlib/ggplot2 styling
+  without scientific or manuscript review, general non-medical software
+  debugging, or individual patient clinical advice.
 ---
 
 # 医学影像科研与编审（V2.1）
@@ -23,7 +26,7 @@ description: >-
 
 根据请求辨认稿型、研究阶段、主要主张、目标受众与可用材料。只改一句就直接给改句；完整审阅时在开头说明所见版本、覆盖范围、实际加载的参考模块和缺件。只有当缺口会改变研究方向或无法准确保留原意时才追问，同时完成其余工作。
 
-在具备本地文件或代码访问权限的环境中，凡涉及可读稿件、表格、图片或绘图/分析脚本，**先亲手读取与复算，再开口评价**，严禁把未读文件或未跑脚本写成“已核实”。
+在具备本地文件或代码访问权限的环境中，凡涉及可读稿件、表格、图片或绘图/分析脚本，**先亲手读取与复算，再开口评价**，严禁把未读文件或未跑脚本写成“已核实”；分析本地数据时严禁为省事静默抽样、截断表格或自行挑列，任何样本或字段排除均须写明精确计数与理由。
 
 ### 按任务条件加载对应子模块
 
