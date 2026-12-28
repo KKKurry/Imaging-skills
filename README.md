@@ -61,13 +61,13 @@ medical-imaging-ai-skill/
 | **ChatGPT Custom GPT / 长度受限系统指令框** | `prompts/compact-prompt.md`（≤ 7,500 字符） | 手动复制更新，或通过平台支持的方式重新拉取 Raw 链接 |
 | **Claude Projects / Gemini Gems / 长上下文对话端** | `prompts/system-prompt.md`（完整版） | 手动复制更新，或通过平台支持的方式重新拉取 Raw 链接 |
 
-> 将下方 `<OWNER>/<REPO>` 替换为你实际创建的 GitHub 用户名与仓库名。
+> 以下安装命令与 Raw 链接已指向公开仓库 `KKKurry/Imaging-skills`（如你 Fork 了本仓库，请替换为你的仓库路径）。
 
 ### 1. 支持 Agent Skills 的本地 AI 工具
 
 #### 方式 A：通过 Open Agent Skills CLI 安装
 ```bash
-npx skills add <OWNER>/<REPO> -g -y
+npx skills add KKKurry/Imaging-skills -g -y
 # 后续更新：
 npx skills update
 ```
@@ -110,11 +110,11 @@ npx skills update
 
 - **完整版（推荐用于 Claude Projects / 长上下文对话）**：[prompts/system-prompt.md](./prompts/system-prompt.md)
   ```text
-  https://raw.githubusercontent.com/<OWNER>/<REPO>/main/prompts/system-prompt.md
+  https://raw.githubusercontent.com/KKKurry/Imaging-skills/main/prompts/system-prompt.md
   ```
 - **精简版（≤ 7,500 字符，适配 ChatGPT Custom GPT 等 8,000 字符上限平台）**：[prompts/compact-prompt.md](./prompts/compact-prompt.md)
   ```text
-  https://raw.githubusercontent.com/<OWNER>/<REPO>/main/prompts/compact-prompt.md
+  https://raw.githubusercontent.com/KKKurry/Imaging-skills/main/prompts/compact-prompt.md
   ```
 
 ---
