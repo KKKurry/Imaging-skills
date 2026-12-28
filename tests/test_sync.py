@@ -1,0 +1,239 @@
+import hashlib
+import os
+import shutil
+import stat
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Dict
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+PS1_SCRIPT = REPO_ROOT / "scripts" / "sync_local_skills.ps1"
+SH_SCRIPT = REPO_ROOT / "scripts" / "sync_local_skills.sh"
+SOURCE_SKILL = REPO_ROOT / "skills" / "medical-imaging-fellow-editor-reviewer"
+
+
+def dir_manifest(root: Path) -> Dict[str, str]:
+    result: Dict[str, str] = {}
+    for p in sorted(root.rglob("*")):
+        if p.is_file():
+            rel = p.relative_to(root).as_posix()
+            result[rel] = hashlib.sha256(p.read_bytes()).hexdigest()
+    return result
+
+
+@unittest.skipUnless(sys.platform == "win32", "PowerShell sync tests run on Windows")
+class TestPowerShellSync(unittest.TestCase):
+    def _run_ps1(self, args) -> subprocess.CompletedProcess:
+        cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(PS1_SCRIPT), *args]
+        return subprocess.run(cmd, capture_output=True, text=True)
+
+    def test_fresh_install_skip_and_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dest = base / "skills" / "medical-imaging-fellow-editor-reviewer"
+            backups = base / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
+
+            # Dry run on fresh target should not create destination
+            r_dry = self._run_ps1(["-DryRun", "-TargetDir", str(dest), "-BackupRoot", str(backups)])
+            self.assertEqual(r_dry.returncode, 0, r_dry.stderr)
+            self.assertIn("[DRY-RUN]", r_dry.stdout)
+            self.assertFalse(dest.exists())
+
+            # Fresh install
+            r1 = self._run_ps1(["-TargetDir", str(dest), "-BackupRoot", str(backups)])
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertIn("[OK] Synced", r1.stdout)
+            self.assertEqual(dir_manifest(dest), dir_manifest(SOURCE_SKILL))
+
+            # Second run should skip as up-to-date
+            r2 = self._run_ps1(["-TargetDir", str(dest), "-BackupRoot", str(backups)])
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn("[SKIP]", r2.stdout)
+
+    def test_local_modification_backup_and_explicit_rollback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dest = base / "skills" / "medical-imaging-fellow-editor-reviewer"
+            backups = base / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
+
+            self.assertEqual(self._run_ps1(["-TargetDir", str(dest), "-BackupRoot", str(backups)]).returncode, 0)
+
+            # Simulate user local edits
+            (dest / "SKILL.md").write_text("LOCAL_CUSTOM_EDIT\n", encoding="utf-8")
+            (dest / "local-note.md").write_text("KEEP_IN_BACKUP\n", encoding="utf-8")
+            before_manifest = dir_manifest(dest)
+
+            # Sync should back up outside skills/ and replace live copy cleanly
+            r_sync = self._run_ps1(["-TargetDir", str(dest), "-BackupRoot", str(backups)])
+            self.assertEqual(r_sync.returncode, 0, r_sync.stderr)
+            self.assertIn("differences detected", r_sync.stdout)
+            self.assertEqual(dir_manifest(dest), dir_manifest(SOURCE_SKILL))
+
+            # Ensure skills/ contains ONLY the single live skill directory (no duplicate backup inside skills/)
+            self.assertEqual(len(list((base / "skills").iterdir())), 1)
+
+            # Explicit rollback restores exact pre-sync local edits
+            r_rb = self._run_ps1(["-Rollback", "-TargetDir", str(dest), "-BackupRoot", str(backups)])
+            self.assertEqual(r_rb.returncode, 0, r_rb.stderr)
+            self.assertIn("[OK] Rolled back", r_rb.stdout)
+            self.assertEqual(dir_manifest(dest), before_manifest)
+
+    def test_copy_failure_keeps_existing_intact_and_exits_nonzero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dest = base / "skills" / "medical-imaging-fellow-editor-reviewer"
+            backups = base / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
+
+            self.assertEqual(self._run_ps1(["-TargetDir", str(dest), "-BackupRoot", str(backups)]).returncode, 0)
+            (dest / "SKILL.md").write_text("EXISTING_LIVE_CONTENT\n", encoding="utf-8")
+            before_manifest = dir_manifest(dest)
+
+            # Inject Copy-Item failure without modifying production script
+            ps_cmd = (
+                "function Copy-Item { throw 'Simulated copy failure' }; "
+                f"& '{PS1_SCRIPT}' -TargetDir '{dest}' -BackupRoot '{backups}'"
+            )
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertNotIn("[OK] Synced", r.stdout)
+            self.assertEqual(dir_manifest(dest), before_manifest)
+
+    def test_swap_failure_rolls_back_automatically(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dest = base / "skills" / "medical-imaging-fellow-editor-reviewer"
+            backups = base / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
+
+            self.assertEqual(self._run_ps1(["-TargetDir", str(dest), "-BackupRoot", str(backups)]).returncode, 0)
+            (dest / "SKILL.md").write_text("MUST_SURVIVE_SWAP_FAILURE\n", encoding="utf-8")
+            before_manifest = dir_manifest(dest)
+
+            # Allow 1st Move-Item (dest -> backup), fail 2nd Move-Item (staging -> dest),
+            # allow 3rd Move-Item (automatic rollback backup -> dest).
+            ps_cmd = (
+                "$script:moveCalls = 0; "
+                "function Move-Item { "
+                "  $script:moveCalls++; "
+                "  if ($script:moveCalls -eq 2) { throw 'Simulated swap failure' } "
+                "  Microsoft.PowerShell.Management\\Move-Item @args "
+                "}; "
+                f"& '{PS1_SCRIPT}' -TargetDir '{dest}' -BackupRoot '{backups}'"
+            )
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps_cmd],
+                capture_output=True,
+                text=True,
+            )
+            self.assertNotEqual(r.returncode, 0)
+            self.assertNotIn("[OK] Synced", r.stdout)
+            self.assertIn("[ROLLBACK]", r.stdout + r.stderr)
+            self.assertEqual(dir_manifest(dest), before_manifest)
+
+
+@unittest.skipUnless(sys.platform != "win32", "Bash sync tests run on POSIX (macOS/Linux CI)")
+class TestBashSync(unittest.TestCase):
+    def _run_sh(self, args, env=None) -> subprocess.CompletedProcess:
+        return subprocess.run(["bash", str(SH_SCRIPT), *args], capture_output=True, text=True, env=env)
+
+    def test_fresh_install_dry_run_backup_and_rollback(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dest = base / "skills" / "medical-imaging-fellow-editor-reviewer"
+            backups = base / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
+
+            r_dry = self._run_sh(["--dry-run", "--target-dir", str(dest), "--backup-root", str(backups)])
+            self.assertEqual(r_dry.returncode, 0, r_dry.stderr)
+            self.assertIn("[DRY-RUN]", r_dry.stdout)
+            self.assertFalse(dest.exists())
+
+            r1 = self._run_sh(["--target-dir", str(dest), "--backup-root", str(backups)])
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertIn("[OK] Synced", r1.stdout)
+            self.assertEqual(dir_manifest(dest), dir_manifest(SOURCE_SKILL))
+
+            r2 = self._run_sh(["--target-dir", str(dest), "--backup-root", str(backups)])
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn("[SKIP]", r2.stdout)
+
+            # Local edit -> sync -> rollback
+            (dest / "SKILL.md").write_text("POSIX_LOCAL_EDIT\n", encoding="utf-8")
+            before_manifest = dir_manifest(dest)
+            r3 = self._run_sh(["--target-dir", str(dest), "--backup-root", str(backups)])
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertEqual(dir_manifest(dest), dir_manifest(SOURCE_SKILL))
+
+            r_rb = self._run_sh(["--rollback", "--target-dir", str(dest), "--backup-root", str(backups)])
+            self.assertEqual(r_rb.returncode, 0, r_rb.stderr)
+            self.assertEqual(dir_manifest(dest), before_manifest)
+
+    def test_copy_failure_returns_nonzero_and_preserves_target(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dest = base / "skills" / "medical-imaging-fellow-editor-reviewer"
+            backups = base / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
+            fake_bin = base / "fakebin"
+            fake_bin.mkdir()
+
+            self.assertEqual(self._run_sh(["--target-dir", str(dest), "--backup-root", str(backups)]).returncode, 0)
+            (dest / "SKILL.md").write_text("MUST_NOT_BE_DELETED\n", encoding="utf-8")
+            before_manifest = dir_manifest(dest)
+
+            fake_cp = fake_bin / "cp"
+            fake_cp.write_text("#!/usr/bin/env bash\necho 'simulated cp error' >&2\nexit 1\n", encoding="utf-8")
+            fake_cp.chmod(fake_cp.stat().st_mode | stat.S_IXUSR)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}"
+
+            r = self._run_sh(["--target-dir", str(dest), "--backup-root", str(backups)], env=env)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertNotIn("[OK] Synced", r.stdout)
+            self.assertEqual(dir_manifest(dest), before_manifest)
+
+    def test_swap_failure_rolls_back_automatically(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dest = base / "skills" / "medical-imaging-fellow-editor-reviewer"
+            backups = base / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
+            fake_bin = base / "fakebin"
+            fake_bin.mkdir()
+            counter_file = base / "mv_count"
+            real_mv = shutil.which("mv")
+            assert real_mv is not None
+
+            self.assertEqual(self._run_sh(["--target-dir", str(dest), "--backup-root", str(backups)]).returncode, 0)
+            (dest / "SKILL.md").write_text("SURVIVE_BASH_SWAP_FAIL\n", encoding="utf-8")
+            before_manifest = dir_manifest(dest)
+
+            fake_mv = fake_bin / "mv"
+            fake_mv.write_text(
+                f"#!/usr/bin/env bash\n"
+                f"c=0\n"
+                f"if [[ -f '{counter_file}' ]]; then c=$(cat '{counter_file}'); fi\n"
+                f"c=$((c + 1))\n"
+                f"echo $c > '{counter_file}'\n"
+                f"if [[ $c -eq 2 ]]; then echo 'simulated swap fail' >&2; exit 1; fi\n"
+                f"exec '{real_mv}' \"$@\"\n",
+                encoding="utf-8",
+            )
+            fake_mv.chmod(fake_mv.stat().st_mode | stat.S_IXUSR)
+
+            env = os.environ.copy()
+            env["PATH"] = f"{fake_bin}{os.pathsep}{env.get('PATH', '')}"
+
+            r = self._run_sh(["--target-dir", str(dest), "--backup-root", str(backups)], env=env)
+            self.assertNotEqual(r.returncode, 0)
+            self.assertNotIn("[OK] Synced", r.stdout)
+            self.assertIn("[ROLLBACK]", r.stderr)
+            self.assertEqual(dir_manifest(dest), before_manifest)
+
+
+if __name__ == "__main__":
+    unittest.main()
