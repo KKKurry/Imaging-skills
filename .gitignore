@@ -1,0 +1,23 @@
+# OS / Editor
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Local private drafts or test manuscripts (never commit private papers!)
+*.docx
+*.pdf
+*.xlsx
+*.csv
+*.dcm
+*.nii
+*.nii.gz
+local_test/
+private/
