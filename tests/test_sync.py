@@ -1,3 +1,4 @@
+import ctypes
 import hashlib
 import os
 import shutil
@@ -59,7 +60,8 @@ class TestPowerShellSync(unittest.TestCase):
             dest = base / "skills" / "medical-imaging-fellow-editor-reviewer"
             backups = base / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
 
-            self.assertEqual(self._run_ps1(["-TargetDir", str(dest), "-BackupRoot", str(backups)]).returncode, 0)
+            r0 = self._run_ps1(["-TargetDir", str(dest), "-BackupRoot", str(backups)])
+            self.assertEqual(r0.returncode, 0, r0.stderr)
 
             # Simulate user local edits
             (dest / "SKILL.md").write_text("LOCAL_CUSTOM_EDIT\n", encoding="utf-8")
@@ -87,7 +89,8 @@ class TestPowerShellSync(unittest.TestCase):
             dest = base / "skills" / "medical-imaging-fellow-editor-reviewer"
             backups = base / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
 
-            self.assertEqual(self._run_ps1(["-TargetDir", str(dest), "-BackupRoot", str(backups)]).returncode, 0)
+            r0 = self._run_ps1(["-TargetDir", str(dest), "-BackupRoot", str(backups)])
+            self.assertEqual(r0.returncode, 0, r0.stderr)
             (dest / "SKILL.md").write_text("EXISTING_LIVE_CONTENT\n", encoding="utf-8")
             before_manifest = dir_manifest(dest)
 
@@ -111,7 +114,8 @@ class TestPowerShellSync(unittest.TestCase):
             dest = base / "skills" / "medical-imaging-fellow-editor-reviewer"
             backups = base / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
 
-            self.assertEqual(self._run_ps1(["-TargetDir", str(dest), "-BackupRoot", str(backups)]).returncode, 0)
+            r0 = self._run_ps1(["-TargetDir", str(dest), "-BackupRoot", str(backups)])
+            self.assertEqual(r0.returncode, 0, r0.stderr)
             (dest / "SKILL.md").write_text("MUST_SURVIVE_SWAP_FAILURE\n", encoding="utf-8")
             before_manifest = dir_manifest(dest)
 
@@ -231,6 +235,66 @@ class TestPowerShellSync(unittest.TestCase):
 
             # 4. Explicit rollback also succeeds without Get-FileHash
             r4 = run_without_get_filehash(f"-Rollback {common}")
+            self.assertEqual(r4.returncode, 0, r4.stderr)
+            self.assertIn("[OK] Rolled back", r4.stdout)
+            self.assertEqual(dir_manifest(dest), before_manifest)
+
+    def test_sync_and_rollback_with_8dot3_short_and_disparate_roots(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            # Create long/space/bracketed target root and obtain its Windows 8.3 short path.
+            long_root = base / "runneradmin_long_workspace" / "dir with spaces [v2.1]"
+            long_root.mkdir(parents=True)
+
+            buf = ctypes.create_unicode_buffer(1024)
+            short_len = ctypes.windll.kernel32.GetShortPathNameW(str(long_root), buf, 1024)
+            self.assertGreater(short_len, 0)
+            short_root = Path(buf.value)
+
+            # Hybrid short-parent + long-leaf path mirrors GitHub Actions C:\Users\RUNNER~1\...\tmp...
+            dest = short_root / "skills" / "medical-imaging-fellow-editor-reviewer"
+            backups = short_root / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
+
+            # Also copy source Skill into a separate long root (different from repo checkout root)
+            alt_source_parent = base / "alt_source_long_root"
+            alt_source = alt_source_parent / "medical-imaging-fellow-editor-reviewer"
+            shutil.copytree(SOURCE_SKILL, alt_source)
+            buf2 = ctypes.create_unicode_buffer(1024)
+            self.assertGreater(ctypes.windll.kernel32.GetShortPathNameW(str(alt_source), buf2, 1024), 0)
+            alt_source_short = buf2.value
+
+            # Pass mixed forward slashes & trailing slash on target to exercise root normalization too.
+            dest_arg = str(dest).replace("\\", "/") + "/"
+            backups_arg = str(backups).replace("\\", "/")
+
+            # 1. Fresh install across disparate 8.3 short source and target roots
+            r1 = self._run_ps1(
+                ["-SourceDir", alt_source_short, "-TargetDir", dest_arg, "-BackupRoot", backups_arg]
+            )
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertIn("[OK] Synced", r1.stdout)
+            self.assertEqual(dir_manifest(dest), dir_manifest(SOURCE_SKILL))
+
+            # 2. Second run detects identical manifest and skips
+            r2 = self._run_ps1(
+                ["-SourceDir", str(alt_source), "-TargetDir", str(dest), "-BackupRoot", str(backups)]
+            )
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn("[SKIP]", r2.stdout)
+
+            # 3. Local edit under 8.3 short root -> backup + swap + explicit rollback
+            (dest / "SKILL.md").write_text("SHORT_PATH_LOCAL_EDIT\n", encoding="utf-8")
+            (dest / "references" / "extra-local.md").write_text("EXTRA_SUBDIR_FILE\n", encoding="utf-8")
+            before_manifest = dir_manifest(dest)
+
+            r3 = self._run_ps1(
+                ["-SourceDir", alt_source_short, "-TargetDir", dest_arg, "-BackupRoot", backups_arg]
+            )
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertIn("differences detected", r3.stdout)
+            self.assertEqual(dir_manifest(dest), dir_manifest(SOURCE_SKILL))
+
+            r4 = self._run_ps1(["-Rollback", "-TargetDir", str(dest), "-BackupRoot", str(backups)])
             self.assertEqual(r4.returncode, 0, r4.stderr)
             self.assertIn("[OK] Rolled back", r4.stdout)
             self.assertEqual(dir_manifest(dest), before_manifest)

@@ -30,6 +30,9 @@ $SkillName = 'medical-imaging-fellow-editor-reviewer'
 if (-not $SourceDir) {
     $SourceDir = Join-Path $RepoRoot "skills\$SkillName"
 }
+$SourceDir = $SourceDir.TrimEnd('\', '/')
+if ($TargetDir) { $TargetDir = $TargetDir.TrimEnd('\', '/') }
+if ($BackupRoot) { $BackupRoot = $BackupRoot.TrimEnd('\', '/') }
 
 $ExpectedFiles = @(
     'SKILL.md',
@@ -56,17 +59,39 @@ function Get-Sha256Hex {
     }
 }
 
+function Add-DirManifestEntries {
+    param(
+        [System.IO.DirectoryInfo]$Directory,
+        [string]$Prefix,
+        $Manifest
+    )
+    $files = @($Directory.GetFiles() | Sort-Object Name)
+    foreach ($file in $files) {
+        $rel = "$Prefix$($file.Name)"
+        $Manifest[$rel] = Get-Sha256Hex -FilePath $file.FullName
+    }
+    $subdirs = @($Directory.GetDirectories() | Sort-Object Name)
+    foreach ($sub in $subdirs) {
+        Add-DirManifestEntries -Directory $sub -Prefix "$Prefix$($sub.Name)/" -Manifest $Manifest
+    }
+}
+
 function Get-DirManifest {
     param([string]$RootPath)
-    $resolvedRoot = (Resolve-Path -LiteralPath $RootPath).Path.TrimEnd('\', '/')
-    $manifest = [ordered]@{}
-    $files = Get-ChildItem -LiteralPath $resolvedRoot -Recurse -File | Sort-Object FullName
-    foreach ($f in $files) {
-        $rel = $f.FullName.Substring($resolvedRoot.Length + 1).Replace('\', '/')
-        $hash = Get-Sha256Hex -FilePath $f.FullName
-        $manifest[$rel] = $hash
+    $resolvedRoot = (Resolve-Path -LiteralPath $RootPath).Path
+    $rootInfo = New-Object System.IO.DirectoryInfo($resolvedRoot)
+    if (-not $rootInfo.Exists) {
+        throw "Directory not found for manifest scan: $RootPath"
     }
-    return $manifest
+    $entries = [ordered]@{}
+    Add-DirManifestEntries -Directory $rootInfo -Prefix '' -Manifest $entries
+    $sorted = [ordered]@{}
+    $keys = @($entries.Keys)
+    [Array]::Sort($keys, [System.StringComparer]::Ordinal)
+    foreach ($key in $keys) {
+        $sorted[$key] = $entries[$key]
+    }
+    return $sorted
 }
 
 function Compare-Manifests {
