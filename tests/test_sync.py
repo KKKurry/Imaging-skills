@@ -299,6 +299,109 @@ class TestPowerShellSync(unittest.TestCase):
             self.assertIn("[OK] Rolled back", r4.stdout)
             self.assertEqual(dir_manifest(dest), before_manifest)
 
+    def test_hidden_files_consistent_between_manifest_copy_and_rollback(self) -> None:
+        FILE_ATTRIBUTE_HIDDEN = 0x02
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            src = base / "src_with_hidden"
+            shutil.copytree(SOURCE_SKILL, src)
+            hidden_file = src / "hidden-note.txt"
+            hidden_dir = src / ".hidden_meta"
+            hidden_dir.mkdir()
+            hidden_nested = hidden_dir / "nested.txt"
+            hidden_file.write_text("HIDDEN_V1\n", encoding="utf-8")
+            hidden_nested.write_text("HIDDEN_NESTED_V1\n", encoding="utf-8")
+            self.assertNotEqual(ctypes.windll.kernel32.SetFileAttributesW(str(hidden_file), FILE_ATTRIBUTE_HIDDEN), 0)
+            self.assertNotEqual(ctypes.windll.kernel32.SetFileAttributesW(str(hidden_dir), FILE_ATTRIBUTE_HIDDEN), 0)
+
+            dest = base / "skills" / "medical-imaging-fellow-editor-reviewer"
+            backups = base / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
+
+            # 1. Sync copies and verifies both normal and Hidden files (no verification omission)
+            r1 = self._run_ps1(["-SourceDir", str(src), "-TargetDir", str(dest), "-BackupRoot", str(backups)])
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertIn("files=8", r1.stdout)
+            self.assertEqual(dir_manifest(dest), dir_manifest(src))
+
+            # 2. Modifying ONLY the hidden file in dest must be detected, backed up, and rollback-restorable
+            dest_hidden = dest / "hidden-note.txt"
+            # Clear Hidden attribute briefly to overwrite on Windows, then re-apply Hidden attribute
+            ctypes.windll.kernel32.SetFileAttributesW(str(dest_hidden), 0x80)
+            dest_hidden.write_text("HIDDEN_LOCAL_MODIFIED\n", encoding="utf-8")
+            ctypes.windll.kernel32.SetFileAttributesW(str(dest_hidden), FILE_ATTRIBUTE_HIDDEN)
+            before_manifest = dir_manifest(dest)
+
+            r2 = self._run_ps1(["-SourceDir", str(src), "-TargetDir", str(dest), "-BackupRoot", str(backups)])
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn("modified:hidden-note.txt", r2.stdout)
+            self.assertEqual(dir_manifest(dest), dir_manifest(src))
+
+            r3 = self._run_ps1(["-Rollback", "-TargetDir", str(dest), "-BackupRoot", str(backups)])
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertEqual(dir_manifest(dest), before_manifest)
+
+    def test_reparse_point_guard_rejects_symlinks_and_cyclic_junctions(self) -> None:
+        script_text = PS1_SCRIPT.read_text(encoding="utf-8")
+        start = script_text.index("function Assert-NotReparsePoint {")
+        end = script_text.index("function Add-DirManifestEntries {")
+        guard_def = script_text[start:end]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            # 1. Direct unit check of Assert-NotReparsePoint (always executes, even in restricted sandboxes)
+            harness = base / "test_reparse_guard.ps1"
+            harness.write_text(
+                guard_def
+                + "\n"
+                + "$ok = [pscustomobject]@{ Attributes = ([System.IO.FileAttributes]::Hidden -bor [System.IO.FileAttributes]::System) }\n"
+                + "Assert-NotReparsePoint -Item $ok -RelPath 'hidden.txt'\n"
+                + "$junc = [pscustomobject]@{ Attributes = ([System.IO.FileAttributes]::Directory -bor [System.IO.FileAttributes]::ReparsePoint) }\n"
+                + "$caughtDir = $false\n"
+                + "try { Assert-NotReparsePoint -Item $junc -RelPath 'loop_dir' } catch { if ($_.Exception.Message -like '*Refusing to traverse reparse point*loop_dir*') { $caughtDir = $true } }\n"
+                + "if (-not $caughtDir) { throw 'Failed to reject directory reparse point' }\n"
+                + "$sym = [pscustomobject]@{ Attributes = ([System.IO.FileAttributes]::Archive -bor [System.IO.FileAttributes]::ReparsePoint) }\n"
+                + "$caughtFile = $false\n"
+                + "try { Assert-NotReparsePoint -Item $sym -RelPath 'link.md' } catch { if ($_.Exception.Message -like '*Refusing to traverse reparse point*link.md*') { $caughtFile = $true } }\n"
+                + "if (-not $caughtFile) { throw 'Failed to reject file reparse point' }\n"
+                + "Write-Output 'GUARD_OK'\n",
+                encoding="utf-8",
+            )
+            r_guard = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(harness)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r_guard.returncode, 0, r_guard.stderr)
+            self.assertIn("GUARD_OK", r_guard.stdout)
+
+            # 2. Real OS cyclic directory junction end-to-end test (runs on full Windows / GitHub Actions CI)
+            src = base / "src_cyclic"
+            shutil.copytree(SOURCE_SKILL, src)
+            loop = src / "loop_to_self"
+            dest = base / "skills" / "medical-imaging-fellow-editor-reviewer"
+            backups = base / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
+            mk = subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-Command",
+                    f"New-Item -ItemType Junction -Path '{loop}' -Target '{src}' | Out-Null",
+                ],
+                capture_output=True,
+                text=True,
+            )
+            if mk.returncode == 0:
+                try:
+                    r_cyc = self._run_ps1(
+                        ["-SourceDir", str(src), "-TargetDir", str(dest), "-BackupRoot", str(backups)]
+                    )
+                    self.assertNotEqual(r_cyc.returncode, 0)
+                    self.assertIn("Refusing to traverse reparse point", r_cyc.stderr)
+                    self.assertIn("loop_to_self", r_cyc.stderr)
+                    self.assertFalse(dest.exists())
+                finally:
+                    subprocess.run(["cmd", "/c", "rmdir", str(loop)], capture_output=True, text=True)
+
 
 @unittest.skipUnless(sys.platform != "win32", "Bash sync tests run on POSIX (macOS/Linux CI)")
 class TestBashSync(unittest.TestCase):

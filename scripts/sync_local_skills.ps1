@@ -59,6 +59,16 @@ function Get-Sha256Hex {
     }
 }
 
+function Assert-NotReparsePoint {
+    param(
+        $Item,
+        [string]$RelPath
+    )
+    if (($Item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Refusing to traverse reparse point (symlink/junction): $RelPath"
+    }
+}
+
 function Add-DirManifestEntries {
     param(
         [System.IO.DirectoryInfo]$Directory,
@@ -68,11 +78,14 @@ function Add-DirManifestEntries {
     $files = @($Directory.GetFiles() | Sort-Object Name)
     foreach ($file in $files) {
         $rel = "$Prefix$($file.Name)"
+        Assert-NotReparsePoint -Item $file -RelPath $rel
         $Manifest[$rel] = Get-Sha256Hex -FilePath $file.FullName
     }
     $subdirs = @($Directory.GetDirectories() | Sort-Object Name)
     foreach ($sub in $subdirs) {
-        Add-DirManifestEntries -Directory $sub -Prefix "$Prefix$($sub.Name)/" -Manifest $Manifest
+        $subRel = "$Prefix$($sub.Name)"
+        Assert-NotReparsePoint -Item $sub -RelPath $subRel
+        Add-DirManifestEntries -Directory $sub -Prefix "$subRel/" -Manifest $Manifest
     }
 }
 
