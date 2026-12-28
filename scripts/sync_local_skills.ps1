@@ -40,6 +40,22 @@ $ExpectedFiles = @(
     'references/05-figures-and-compliance.md'
 )
 
+function Get-Sha256Hex {
+    param([string]$FilePath)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    $stream = $null
+    try {
+        $stream = [System.IO.File]::OpenRead($FilePath)
+        $hashBytes = $sha.ComputeHash($stream)
+        return ([System.BitConverter]::ToString($hashBytes)).Replace('-', '').ToLowerInvariant()
+    } finally {
+        if ($null -ne $stream) {
+            $stream.Dispose()
+        }
+        $sha.Dispose()
+    }
+}
+
 function Get-DirManifest {
     param([string]$RootPath)
     $resolvedRoot = (Resolve-Path -LiteralPath $RootPath).Path.TrimEnd('\', '/')
@@ -47,7 +63,7 @@ function Get-DirManifest {
     $files = Get-ChildItem -LiteralPath $resolvedRoot -Recurse -File | Sort-Object FullName
     foreach ($f in $files) {
         $rel = $f.FullName.Substring($resolvedRoot.Length + 1).Replace('\', '/')
-        $hash = (Get-FileHash -LiteralPath $f.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+        $hash = Get-Sha256Hex -FilePath $f.FullName
         $manifest[$rel] = $hash
     }
     return $manifest

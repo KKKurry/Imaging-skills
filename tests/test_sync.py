@@ -136,6 +136,105 @@ class TestPowerShellSync(unittest.TestCase):
             self.assertIn("[ROLLBACK]", r.stdout + r.stderr)
             self.assertEqual(dir_manifest(dest), before_manifest)
 
+    def test_sha256_helper_matches_known_vectors(self) -> None:
+        script_text = PS1_SCRIPT.read_text(encoding="utf-8")
+        self.assertNotIn("Get-FileHash", script_text)
+
+        # Extract Get-Sha256Hex definition from the production script and verify against known SHA-256 vectors.
+        start = script_text.index("function Get-Sha256Hex {")
+        end = script_text.index("function Get-DirManifest {")
+        helper_def = script_text[start:end]
+
+        vectors = [
+            ("empty.bin", b"", "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"),
+            ("abc.txt", b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"),
+            (
+                "utf8-[v2.1].txt",
+                "Medical imaging SHA-256 vector\n".encode("utf-8"),
+                hashlib.sha256("Medical imaging SHA-256 vector\n".encode("utf-8")).hexdigest(),
+            ),
+        ]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            harness = base / "check_hash.ps1"
+            lines = [
+                "Import-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility",
+                "if (Test-Path Function:\\Get-FileHash) { Remove-Item Function:\\Get-FileHash -Force }",
+                "$PSModuleAutoLoadingPreference = 'None'",
+                helper_def,
+            ]
+            for name, payload, _ in vectors:
+                fpath = base / name
+                fpath.write_bytes(payload)
+                lines.append(f"Write-Output ('{name}=' + (Get-Sha256Hex -FilePath '{fpath}'))")
+            harness.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+            r = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(harness)],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+            got = dict(line.split("=", 1) for line in r.stdout.strip().splitlines() if "=" in line)
+            for name, _, expected in vectors:
+                self.assertEqual(got.get(name), expected, f"SHA-256 mismatch for {name}")
+
+    def test_sync_and_rollback_succeed_without_get_filehash(self) -> None:
+        prefix = (
+            "Import-Module Microsoft.PowerShell.Management, Microsoft.PowerShell.Utility; "
+            "if (Test-Path Function:\\Get-FileHash) { Remove-Item Function:\\Get-FileHash -Force }; "
+            "$PSModuleAutoLoadingPreference = 'None'; "
+            "if (Get-Command Get-FileHash -ErrorAction SilentlyContinue) { throw 'Get-FileHash still present' }; "
+        )
+
+        def run_without_get_filehash(args_str: str) -> subprocess.CompletedProcess:
+            return subprocess.run(
+                [
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    f"{prefix}& '{PS1_SCRIPT}' {args_str}",
+                ],
+                capture_output=True,
+                text=True,
+            )
+
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            dest = base / "skills" / "medical-imaging-fellow-editor-reviewer"
+            backups = base / ".skill-backups" / "medical-imaging-fellow-editor-reviewer"
+            common = f"-TargetDir '{dest}' -BackupRoot '{backups}'"
+
+            # 1. Fresh install succeeds without Get-FileHash
+            r1 = run_without_get_filehash(common)
+            self.assertEqual(r1.returncode, 0, r1.stderr)
+            self.assertIn("[OK] Synced", r1.stdout)
+            self.assertEqual(dir_manifest(dest), dir_manifest(SOURCE_SKILL))
+
+            # 2. Second run detects identical SHA-256 and skips
+            r2 = run_without_get_filehash(common)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            self.assertIn("[SKIP]", r2.stdout)
+
+            # 3. Local modification triggers backup + swap without Get-FileHash
+            (dest / "SKILL.md").write_text("LOCAL_EDIT_NO_GET_FILEHASH\n", encoding="utf-8")
+            (dest / "extra-local.md").write_text("EXTRA_LOCAL\n", encoding="utf-8")
+            before_manifest = dir_manifest(dest)
+
+            r3 = run_without_get_filehash(common)
+            self.assertEqual(r3.returncode, 0, r3.stderr)
+            self.assertIn("differences detected", r3.stdout)
+            self.assertEqual(dir_manifest(dest), dir_manifest(SOURCE_SKILL))
+
+            # 4. Explicit rollback also succeeds without Get-FileHash
+            r4 = run_without_get_filehash(f"-Rollback {common}")
+            self.assertEqual(r4.returncode, 0, r4.stderr)
+            self.assertIn("[OK] Rolled back", r4.stdout)
+            self.assertEqual(dir_manifest(dest), before_manifest)
+
 
 @unittest.skipUnless(sys.platform != "win32", "Bash sync tests run on POSIX (macOS/Linux CI)")
 class TestBashSync(unittest.TestCase):
